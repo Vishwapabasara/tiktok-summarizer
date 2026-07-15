@@ -1,198 +1,146 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { Summary } from "@/lib/summarize";
+import { useCallback, useEffect, useRef, useState } from "react";
+import ConfirmDialog from "./components/ConfirmDialog";
+import ErrorScreen from "./components/ErrorScreen";
+import LoadingScreen from "./components/LoadingScreen";
+import ResultsScreen, { type AnalyzeResult } from "./components/ResultsScreen";
+import UrlInputScreen from "./components/UrlInputScreen";
+import { classifyError, isLikelyTikTokUrl, type ErrorPresentation } from "./ui-helpers";
 
-interface AnalyzeResult {
-  summary: Summary;
-  commentCount: number;
-  analyzedAt: string;
-  cached: boolean;
-}
+type PrimaryScreen = "input" | "results" | "error";
 
-type Stage = "idle" | "fetching" | "analyzing" | "error";
-
-const FETCH_TO_ANALYZE_MS = 35000;
-
-function formatAnalyzedAgo(iso: string): string {
-  const diffMs = Date.now() - new Date(iso).getTime();
-  const minutes = Math.floor(diffMs / 60000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  return `${days}d ago`;
-}
+const LOADING_UI_DELAY_MS = 350;
 
 export default function Home() {
   const [url, setUrl] = useState("");
-  const [stage, setStage] = useState<Stage>("idle");
-  const [result, setResult] = useState<AnalyzeResult | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const phaseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [primaryScreen, setPrimaryScreen] = useState<PrimaryScreen>("input");
+  const [lastResult, setLastResult] = useState<AnalyzeResult | null>(null);
+  const [errorInfo, setErrorInfo] = useState<ErrorPresentation | null>(null);
+  const [refreshError, setRefreshError] = useState<ErrorPresentation | null>(null);
 
-  useEffect(() => {
-    return () => {
-      if (phaseTimer.current) clearTimeout(phaseTimer.current);
-    };
+  const [isWorking, setIsWorking] = useState(false);
+  const [loadingUiVisible, setLoadingUiVisible] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+
+  const [confirmingRefresh, setConfirmingRefresh] = useState(false);
+  const lastAttemptRef = useRef<{ url: string; forceRefresh: boolean } | null>(null);
+  const lastResultRef = useRef<AnalyzeResult | null>(null);
+
+  const loadingUiTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tickIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const startedAtRef = useRef(0);
+
+  const clearTimers = useCallback(() => {
+    if (loadingUiTimerRef.current) clearTimeout(loadingUiTimerRef.current);
+    if (tickIntervalRef.current) clearInterval(tickIntervalRef.current);
+    loadingUiTimerRef.current = null;
+    tickIntervalRef.current = null;
   }, []);
 
-  async function runAnalyze(forceRefresh: boolean) {
-    setErrorMessage(null);
-    setStage("fetching");
+  useEffect(() => clearTimers, [clearTimers]);
 
-    phaseTimer.current = setTimeout(() => setStage("analyzing"), FETCH_TO_ANALYZE_MS);
+  const runAnalyze = useCallback(
+    async (targetUrl: string, forceRefresh: boolean) => {
+      clearTimers();
+      lastAttemptRef.current = { url: targetUrl, forceRefresh };
+      setIsWorking(true);
+      setLoadingUiVisible(false);
+      setElapsedSeconds(0);
+      if (!forceRefresh) setRefreshError(null);
+      startedAtRef.current = Date.now();
 
-    try {
-      const res = await fetch("/api/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url, forceRefresh }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || `Request failed with status ${res.status}`);
+      loadingUiTimerRef.current = setTimeout(() => setLoadingUiVisible(true), LOADING_UI_DELAY_MS);
+      tickIntervalRef.current = setInterval(() => {
+        setElapsedSeconds(Math.floor((Date.now() - startedAtRef.current) / 1000));
+      }, 1000);
+
+      try {
+        const res = await fetch("/api/analyze", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: targetUrl, forceRefresh }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || `Request failed with status ${res.status}`);
+        }
+        clearTimers();
+        setIsWorking(false);
+        lastResultRef.current = data as AnalyzeResult;
+        setLastResult(data as AnalyzeResult);
+        setRefreshError(null);
+        setPrimaryScreen("results");
+      } catch (error) {
+        clearTimers();
+        setIsWorking(false);
+        const message = error instanceof Error ? error.message : String(error);
+        const classified = classifyError(message);
+        if (forceRefresh && lastResultRef.current) {
+          setRefreshError(classified);
+        } else {
+          setErrorInfo(classified);
+          setPrimaryScreen("error");
+        }
       }
-      setResult(data);
-      setStage("idle");
-    } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
-      setStage("error");
-    } finally {
-      if (phaseTimer.current) clearTimeout(phaseTimer.current);
-    }
+    },
+    [clearTimers]
+  );
+
+  function handleSubmit() {
+    const trimmed = url.trim();
+    if (!isLikelyTikTokUrl(trimmed)) return;
+    runAnalyze(trimmed, false);
   }
 
-  function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    if (!url.trim()) return;
-    setResult(null);
-    runAnalyze(false);
+  function handleRequestRefresh() {
+    setConfirmingRefresh(true);
   }
 
-  const isLoading = stage === "fetching" || stage === "analyzing";
+  function handleConfirmRefresh() {
+    setConfirmingRefresh(false);
+    runAnalyze(url.trim(), true);
+  }
+
+  function handleRetry() {
+    const attempt = lastAttemptRef.current;
+    if (attempt) runAnalyze(attempt.url, attempt.forceRefresh);
+  }
+
+  function handleBackToInput() {
+    setPrimaryScreen("input");
+    setErrorInfo(null);
+  }
+
+  const showLoadingScreen = isWorking && loadingUiVisible;
 
   return (
     <main className="page">
-      <h1>TikTok Comment Summarizer</h1>
-      <p className="subtitle">Paste a TikTok video link to summarize its comments across languages.</p>
-
-      <form className="url-form" onSubmit={handleSubmit}>
-        <input
-          type="text"
-          value={url}
-          onChange={(e) => setUrl(e.target.value)}
-          placeholder="https://www.tiktok.com/@user/video/123... or vt.tiktok.com/..."
-          disabled={isLoading}
+      {showLoadingScreen ? (
+        <LoadingScreen elapsedSeconds={elapsedSeconds} />
+      ) : primaryScreen === "results" && lastResult ? (
+        <ResultsScreen
+          url={url}
+          result={lastResult}
+          busy={isWorking}
+          onRequestRefresh={handleRequestRefresh}
+          refreshError={refreshError}
         />
-        <button type="submit" disabled={isLoading || !url.trim()}>
-          {isLoading ? "Working…" : "Analyze"}
-        </button>
-      </form>
-
-      {isLoading && (
-        <p className="status">{stage === "fetching" ? "Fetching comments… (30–90s)" : "Analyzing…"}</p>
+      ) : primaryScreen === "error" && errorInfo ? (
+        <ErrorScreen title={errorInfo.title} body={errorInfo.body} onRetry={handleRetry} onBack={handleBackToInput} />
+      ) : (
+        <UrlInputScreen value={url} onChange={setUrl} onSubmit={handleSubmit} busy={isWorking} />
       )}
 
-      {stage === "error" && errorMessage && <p className="error">{errorMessage}</p>}
-
-      {result && <Results result={result} onRefresh={() => runAnalyze(true)} isLoading={isLoading} />}
+      <ConfirmDialog
+        open={confirmingRefresh}
+        title="Refresh this analysis?"
+        body="Re-analyzing spends a fresh scrape. Continue?"
+        confirmLabel="Refresh"
+        cancelLabel="Cancel"
+        onConfirm={handleConfirmRefresh}
+        onCancel={() => setConfirmingRefresh(false)}
+      />
     </main>
-  );
-}
-
-function Results({
-  result,
-  onRefresh,
-  isLoading,
-}: {
-  result: AnalyzeResult;
-  onRefresh: () => void;
-  isLoading: boolean;
-}) {
-  const { summary, commentCount, analyzedAt } = result;
-
-  return (
-    <section className="results">
-      <div className="chips">
-        {summary.languages.map((lang) => (
-          <span key={lang.lang} className="chip">
-            {lang.lang} · {Math.round(lang.sharePct)}%
-          </span>
-        ))}
-      </div>
-
-      <div>
-        <SentimentBar sentiment={summary.sentiment} />
-      </div>
-
-      <p className="tag-a-friend">
-        {summary.tagAFriendCount} comments were just tagging a friend (excluded from analysis)
-      </p>
-
-      <div className="themes">
-        {summary.themes.map((theme) => (
-          <article key={theme.name} className="theme-card">
-            <h2>{theme.name}</h2>
-            <p className="theme-summary">{theme.summary}</p>
-            <ul className="quotes">
-              {theme.quotes.map((quote, i) => (
-                <li key={i} className="quote">
-                  <p className="quote-translated">&ldquo;{quote.translated}&rdquo;</p>
-                  <p className="quote-original">{quote.original}</p>
-                  <div className="quote-meta">
-                    <span className="lang-tag">{quote.lang}</span>
-                    <span>{quote.likes} likes</span>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </article>
-        ))}
-      </div>
-
-      {summary.notable.length > 0 && (
-        <div className="notable">
-          <h2>Notable</h2>
-          <ul>
-            {summary.notable.map((note, i) => (
-              <li key={i}>{note}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      <footer className="footer">
-        <span>
-          Based on {commentCount} comments · analyzed {formatAnalyzedAgo(analyzedAt)}
-        </span>
-        <button onClick={onRefresh} disabled={isLoading}>
-          {isLoading ? "Refreshing…" : "Refresh"}
-        </button>
-      </footer>
-    </section>
-  );
-}
-
-function SentimentBar({ sentiment }: { sentiment: Summary["sentiment"] }) {
-  const total = sentiment.positive + sentiment.neutral + sentiment.negative || 1;
-  const positivePct = (sentiment.positive / total) * 100;
-  const neutralPct = (sentiment.neutral / total) * 100;
-  const negativePct = (sentiment.negative / total) * 100;
-
-  return (
-    <div className="sentiment">
-      <div className="sentiment-bar">
-        <div className="sentiment-segment positive" style={{ width: `${positivePct}%` }} />
-        <div className="sentiment-segment neutral" style={{ width: `${neutralPct}%` }} />
-        <div className="sentiment-segment negative" style={{ width: `${negativePct}%` }} />
-      </div>
-      <div className="sentiment-labels">
-        <span>Positive {Math.round(sentiment.positive)}%</span>
-        <span>Neutral {Math.round(sentiment.neutral)}%</span>
-        <span>Negative {Math.round(sentiment.negative)}%</span>
-      </div>
-    </div>
   );
 }

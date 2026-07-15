@@ -6,6 +6,8 @@ export type SummaryRow = {
   url: string;
   summary: Summary;
   comment_count: number;
+  total_count: number;
+  replies_count: number;
   created_at: string;
 };
 

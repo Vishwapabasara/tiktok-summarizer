@@ -9,6 +9,8 @@ create table if not exists summaries (
   url text not null default '',
   summary jsonb not null,
   comment_count integer not null,
+  total_count integer not null default 0,
+  replies_count integer not null default 0,
   created_at timestamptz not null default now()
 );
 
@@ -23,3 +25,5 @@ begin
 end $$;
 
 alter table summaries add column if not exists url text not null default '';
+alter table summaries add column if not exists total_count integer not null default 0;
+alter table summaries add column if not exists replies_count integer not null default 0;

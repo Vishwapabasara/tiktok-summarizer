@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getComments } from "@/lib/comments";
-import { summarizeComments } from "@/lib/summarize";
+import { isSummary, summarizeComments } from "@/lib/summarize";
 import { getSupabaseAdmin, type SummaryRow } from "@/lib/supabase";
 import { resolveVideoId } from "@/lib/tiktok";
 
@@ -39,11 +39,7 @@ export async function POST(request: NextRequest) {
   const supabase = getSupabaseAdmin();
 
   if (!body.forceRefresh) {
-    const { data, error } = await supabase
-      .from("summaries")
-      .select("*")
-      .eq("video_id", videoId)
-      .maybeSingle();
+    const { data, error } = await supabase.from("summaries").select("*").eq("video_id", videoId).maybeSingle();
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
@@ -52,10 +48,12 @@ export async function POST(request: NextRequest) {
     if (data) {
       const row = data as SummaryRow;
       const ageMs = Date.now() - new Date(row.created_at).getTime();
-      if (ageMs < CACHE_TTL_MS) {
+      if (ageMs < CACHE_TTL_MS && isSummary(row.summary)) {
         return NextResponse.json({
           summary: row.summary,
           commentCount: row.comment_count,
+          totalCount: row.total_count,
+          repliesCount: row.replies_count,
           analyzedAt: row.created_at,
           cached: true,
         });
@@ -64,20 +62,22 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const comments = await getComments(resolvedUrl);
+    const { total, analyzed, comments } = await getComments(resolvedUrl);
     if (comments.length === 0) {
       return NextResponse.json({ error: "No comments found for this video" }, { status: 422 });
     }
 
+    const repliesCount = comments.filter((c) => c.isReply).length;
     const summary = await summarizeComments(comments);
-    const commentCount = comments.filter((c) => !c.mentionOnly).length;
     const analyzedAt = new Date().toISOString();
 
     const { error: upsertError } = await supabase.from("summaries").upsert({
       video_id: videoId,
       url: resolvedUrl,
       summary,
-      comment_count: commentCount,
+      comment_count: analyzed,
+      total_count: total,
+      replies_count: repliesCount,
       created_at: analyzedAt,
     });
 
@@ -87,7 +87,9 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       summary,
-      commentCount,
+      commentCount: analyzed,
+      totalCount: total,
+      repliesCount,
       analyzedAt,
       cached: false,
     });
