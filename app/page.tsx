@@ -107,15 +107,26 @@ export default function Home() {
     if (attempt) runAnalyze(attempt.url, attempt.forceRefresh);
   }
 
-  function handleBackToInput() {
+  function handleGoHome() {
     setPrimaryScreen("input");
+    setUrl("");
     setErrorInfo(null);
+    setRefreshError(null);
+    setLastResult(null);
+    lastResultRef.current = null;
   }
 
   const showLoadingScreen = isWorking && loadingUiVisible;
+  const showHomeLink = primaryScreen !== "input" && !isWorking;
 
   return (
     <main className="page">
+      {showHomeLink && (
+        <button type="button" className="home-link" onClick={handleGoHome}>
+          ← TikTok Comment Summarizer
+        </button>
+      )}
+
       {showLoadingScreen ? (
         <LoadingScreen elapsedSeconds={elapsedSeconds} />
       ) : primaryScreen === "results" && lastResult ? (
@@ -127,7 +138,7 @@ export default function Home() {
           refreshError={refreshError}
         />
       ) : primaryScreen === "error" && errorInfo ? (
-        <ErrorScreen title={errorInfo.title} body={errorInfo.body} onRetry={handleRetry} onBack={handleBackToInput} />
+        <ErrorScreen title={errorInfo.title} body={errorInfo.body} onRetry={handleRetry} onBack={handleGoHome} />
       ) : (
         <UrlInputScreen value={url} onChange={setUrl} onSubmit={handleSubmit} busy={isWorking} />
       )}

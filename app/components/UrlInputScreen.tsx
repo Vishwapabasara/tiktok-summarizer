@@ -52,6 +52,38 @@ export default function UrlInputScreen({ value, onChange, onSubmit, busy }: UrlI
         </p>
       </div>
 
+      <ol className="how-it-works">
+        <li className="how-it-works-step">
+          <span className="how-it-works-number" aria-hidden="true">
+            1
+          </span>
+          <span className="how-it-works-text">
+            <p className="how-it-works-title">Paste the link</p>
+            <p className="how-it-works-desc">Any TikTok video URL, including short vt.tiktok.com links.</p>
+          </span>
+        </li>
+        <li className="how-it-works-step">
+          <span className="how-it-works-number" aria-hidden="true">
+            2
+          </span>
+          <span className="how-it-works-text">
+            <p className="how-it-works-title">We read every comment</p>
+            <p className="how-it-works-desc">
+              In every language, replies included — nothing&rsquo;s too short to count.
+            </p>
+          </span>
+        </li>
+        <li className="how-it-works-step">
+          <span className="how-it-works-number" aria-hidden="true">
+            3
+          </span>
+          <span className="how-it-works-text">
+            <p className="how-it-works-title">Get the real story</p>
+            <p className="how-it-works-desc">Claims, sides, sentiment, and the tea — translated to English.</p>
+          </span>
+        </li>
+      </ol>
+
       <form className="url-form" onSubmit={handleFormSubmit} noValidate>
         <div className="url-row">
           <input
